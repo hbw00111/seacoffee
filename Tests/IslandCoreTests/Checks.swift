@@ -97,6 +97,7 @@ enum Checks {
             ("monitor reports fresh questions once", agents.monitorReportsQuestions),
             ("Antigravity conversation databases: merge, nesting, privacy columns", antigravity.conversations),
             ("Antigravity conversations from T3 Code's ACP folders", antigravity.linkedFolders),
+            ("Antigravity agy acp turns from live server logs", antigravity.acpTurnsFromLog),
             ("Antigravity run states", antigravity.runStates),
             ("Antigravity model of the latest turn", antigravity.conversationModel),
             ("Antigravity database: completion notices", antigravity.monitorReportsCompletion),

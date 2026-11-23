@@ -68,7 +68,8 @@ public struct SessionSource: Sendable {
     func databaseSessions(since: Date) -> [(id: String, apply: (inout SessionState) -> Void)]? {
         if agent == .antigravity {
             let roots = linked.map { AntigravityStore.roots(base: root, linked: $0) } ?? [root]
-            return AntigravityStore.conversations(under: roots, since: since)?.map { row in
+            let open = AntigravityStore.acpTurns.openTurns(in: AntigravityStore.liveACPLogs(under: roots))
+            return AntigravityStore.conversations(under: roots, since: since).map { AntigravityStore.marking($0, open: open) }?.map { row in
                 (databasePrefix + row.id, { $0.consumeAntigravity(row, model: { AntigravityStore.model(under: roots, conversation: row.id) }) })
             }
         }

@@ -87,27 +87,15 @@ final class AntigravityAccount: ObservableObject {
             .filter { kill($0.pid, 0) == 0 }
         let roots = AntigravityStore.roots(base: home.appendingPathComponent(".gemini"),
                                            linked: home.appendingPathComponent(".t3/userdata/providers/antigravity"))
-        var acp: [AntigravityHub] = []
-        for root in roots {
-            let logs = root.appendingPathComponent("antigravity-acp/log")
-            let files = (try? FileManager.default.contentsOfDirectory(atPath: logs.path)) ?? []
-            // Newest launch first; only a live process that is still `agy`, since pids are reused.
-            for name in files.sorted(by: >) {
-                guard let pid = AntigravityHub.acpLogPID(name), kill(pid, 0) == 0, isAgy(pid),
-                      let handle = FileHandle(forReadingAtPath: logs.appendingPathComponent(name).path) else { continue }
-                let head = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
-                try? handle.close()
-                if let hub = AntigravityHub.acpServer(log: head, pid: pid) { acp.append(hub) }
-            }
+        // Newest launch first; only a live process that is still `agy`, since pids are reused.
+        let acp = AntigravityStore.liveACPLogs(under: roots).compactMap { log -> AntigravityHub? in
+            guard let pid = AntigravityHub.acpLogPID(log.lastPathComponent),
+                  let handle = FileHandle(forReadingAtPath: log.path) else { return nil }
+            let head = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
+            try? handle.close()
+            return AntigravityHub.acpServer(log: head, pid: pid)
         }
         return app + acp
-    }
-
-    nonisolated private static func isAgy(_ pid: Int32) -> Bool {
-        var buffer = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
-        let name = URL(fileURLWithPath: String(cString: buffer)).lastPathComponent.lowercased()
-        return name == "agy" || name.contains("antigravity")
     }
 
     /// The first endpoint that answers; the last refusal is the one reported.

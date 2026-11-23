@@ -160,6 +160,50 @@ final class AntigravityTests {
         expectEqual(AntigravityStore.model(under: roots, conversation: id), "gemini-4-neon-high", "model read from T3 Code's folder")
     }
 
+    /// Several `agy acp` servers share T3 Code's folder; a new one rewrites every summary row as
+    /// idle, so turns are taken from each live server's own log.
+    func acpTurnsFromLog() throws {
+        let a = "01cffd57-8cd1-446b-9be3-267ca78d0cfe", b = "eeb7619a-01f9-448b-8191-e618b9580dea"
+        var open: Set<String> = []
+        AntigravityStore.applyTurns("""
+            I1123 09:30:45.589967     203 server.go:1242] Created conversation \(a) (backend=BACKEND_TYPE_UNSPECIFIED)
+            I1123 09:30:45.707318     319 server.go:1826] Sending user message to conversation \(a) (items=2, media=0)
+            I1123 09:30:47.987737     134 server.go:2352] Sending session_info_update for session \(a): title="secret title"
+            I1123 09:30:54.713519     667 server.go:2738] Tool confirmation for conversation \(a) step 2 (approved=true)
+            I1123 09:35:19.224471     240 server.go:1826] Sending user message to conversation \(b) (items=2, media=0)
+            I1123 09:36:20.229766     390 server.go:1323] Stream goroutine exited for \(a), sending completion signal
+            """, to: &open)
+        expectEqual(open, [b], "a turn is open from its message to its stream's exit")
+        AntigravityStore.applyTurns("x] Sending user message to conversation (items=1)\n", to: &open)
+        expectEqual(open, [b], "a line without an id changes nothing")
+
+        let now = Date(timeIntervalSince1970: 1_000)
+        let rows = [AntigravityStore.Conversation(id: a, status: "CASCADE_RUN_STATUS_IDLE", modifiedAt: now, project: "api"),
+                    AntigravityStore.Conversation(id: b, status: "CASCADE_RUN_STATUS_IDLE", modifiedAt: now, project: "seacoffee")]
+        let marked = AntigravityStore.marking(rows, open: [b: now.addingTimeInterval(30)])
+        expectEqual(marked.map(\.status), ["CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_RUNNING"], "an overwritten idle row runs again")
+        expectEqual(marked[1].modifiedAt, now.addingTimeInterval(30), "active as of the log's last write")
+        expectEqual(marked[1].project, "seacoffee")
+
+        // Read incrementally: a half-written line waits for the rest; a log no longer live is dropped.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let log = folder.appendingPathComponent("acp-server-20261123_093512-79695.log")
+        try Data("I1123 server.go:1826] Sending user message to conversation \(b) (items=2)\nI1123 server.go:1323] Stream goroutine exi".utf8).write(to: log)
+        let turns = ACPTurnLog()
+        expectEqual(Array(turns.openTurns(in: [log]).keys), [b])
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("ted for \(b), sending completion signal\n".utf8))
+        try handle.close()
+        expectEqual(turns.openTurns(in: [log]).count, 0, "the split line ends the turn")
+        try Data("I1123 server.go:1826] Sending user message to conversation \(a) (items=1)\n".utf8).write(to: log)
+        expectEqual(Array(turns.openTurns(in: [log]).keys), [a], "a shorter file is read again from the start")
+        expectEqual(turns.openTurns(in: []).count, 0, "an exited server keeps nothing open")
+        expectEqual(AntigravityStore.liveACPLogs(under: [folder]).count, 0, "no antigravity-acp/log folder, no live servers")
+    }
+
     func runStates() {
         func conversation(_ status: String, _ seconds: TimeInterval) -> AntigravityStore.Conversation {
             AntigravityStore.Conversation(id: "c", status: "CASCADE_RUN_STATUS_" + status, modifiedAt: Date(timeIntervalSince1970: seconds), project: "api")

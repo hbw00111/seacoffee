@@ -89,13 +89,15 @@ DSH Tokens 计入总量、缓存命中率与供应商 / 模型汇总，会话数
 |---|---|---|---|---|
 | Codex | `~/.codex/sessions/**/*.jsonl` | `task_started` / `turn_started` | `task_complete` / `turn_complete` | `turn_aborted` 等 / `task_failed` 等 |
 | Claude Code | `~/.claude/projects/*/*.jsonl` | 用户消息 | `stop_reason: end_turn` | `[Request interrupted by user` / `refusal` |
-| Antigravity | `~/.gemini/` 下 `antigravity-cli`、`antigravity`、`antigravity-acp` 三个文件夹的 `conversation_summaries.db`，以及 T3 Code 给 `agy acp` 的独立目录 `~/.t3/userdata/providers/antigravity/<hash>/` 下同样三个文件夹（每次轮询重新列出）的 `conversation_summaries` 表 | `status` 为 `CASCADE_RUN_STATUS_RUNNING` / `BUSY` / `CANCELING` | 从运行回到 `IDLE` | 回到 `IDLE` 前看到过 `CANCELING` 记为中断；失败无法区分 |
+| Antigravity | `~/.gemini/` 下 `antigravity-cli`、`antigravity`、`antigravity-acp` 三个文件夹的 `conversation_summaries.db`，以及 T3 Code 给 `agy acp` 的独立目录 `~/.t3/userdata/providers/antigravity/<hash>/` 下同样三个文件夹（每次轮询重新列出）的 `conversation_summaries` 表 | `status` 为 `CASCADE_RUN_STATUS_RUNNING` / `BUSY` / `CANCELING`，或仍在运行的 `agy acp` 日志里有未结束的一轮 | 从运行回到 `IDLE` | 回到 `IDLE` 前看到过 `CANCELING` 记为中断；失败无法区分 |
 | Cline | `~/.cline/data/sessions/*/session_*.json` | `starting` / `running` / `pending` / `stopping` | `completed`，或从运行回到 `idle` | `cancelled` / `failed`、`error` |
 | Pi（命令行） | `~/.pi/agent/sessions/*/*.jsonl` | 用户消息，`stopReason: toolUse` | `stopReason: stop`（或 `length`） | `aborted` / `error` |
 | PI-Desktop | `~/.pi-desktop/pi.sqlite` 的 `turns` 表 | `status = running` | `completed` | `aborted` / `error` |
 | DSH | `~/.dsh/storages/session_projcache/sessions/session-*.json` | `turnBoundary.openTurnStartSeq` 或 `sessionStats.openStep` 存在 | 轮次结束（`turn/end`） | 无（DSH 的投影只记录边界，不记录结果） |
 
 Antigravity 的数据库只读打开：只选 `conversation_id`、`status`、`last_modified_time`、`workspace_uris`、嵌套层级五列，标题、预览和全文索引表从不读取；模型名另读对话自己的库，见下文；项目名取第一个工作目录的文件夹名。嵌套对话（子代理，`nesting_depth > 0`）不单独计数。桌面应用会把命令行的对话镜像进自己的库，同一个对话取修改时间较新的一行。没有 `-wal` 文件（没有进程在写）时用 `immutable` 打开，避免在 Antigravity 的目录里生成 `-wal` / `-shm` 文件；有 `-wal` 时普通只读打开以读到最新页。
+
+T3 Code 会同时开多个 `agy acp` 进程共用一个目录，每个新进程启动时把库里所有行按自己的视角重写，别的进程正在跑的对话会被写成 `IDLE`。所以每次轮询还会读仍在运行的 `agy acp` 的日志（`<Gemini 目录>/antigravity-acp/log/acp-server-<时间>-<pid>.log`，进程在且可执行文件是 `agy`）：`] Sending user message to conversation <id>` 开始一轮，`] Stream goroutine exited for <id>` 结束一轮。日志里有未结束一轮的对话一律显示运行中，活动时间取日志的修改时间；结束仍以库里回到 `IDLE` 为准。日志从上次读到的位置增量读，每行只取对话 ID；进程退出后它的日志不再读。
 
 - Claude Code 主对话忽略子代理（`isSidechain`）和 meta 记录，也忽略本地命令写下的用户行（`<command-name>`、`<local-command-…>`、`<bash-input>` / `<bash-stdout>` 等，来自 `/context`、`/compact` 与 `!` 命令）和 `/compact` 写下的摘要（`isCompactSummary`），它们不会开始一轮回复；会调用模型的命令由随后的 assistant 行标记为运行中。子代理不单独计数；同一条消息被拆成多行时只计一次完成。后台子代理（`<会话>/subagents/*.jsonl`）仍在工作时（最后状态为运行中且 15 分钟内有活动），主对话即使已 `end_turn` 也显示运行中，完成提示推迟到子代理全部结束后再弹出一次；子代理以调用 `SubagentHandback` 交回报告视为结束（它不写 `end_turn`）。
 - DSH 的投影缓存是整份重写的 JSON（`record.rows` 里每行是 `{ver, seq, val}`），只在修改时间变化时读取；`sessionStats` 的 `openStep` 与 `turnBoundary` 的 `openTurnStartSeq` 决定是否运行中，轮次结束即视为完成，投影里没有成功 / 失败 / 取消的区分。`userQuestions.questions.active` 里的 `callId` 作为等待回答的标记，回答或消失后清除。空白会话（轮次与 Token 都为 0）保持未知。

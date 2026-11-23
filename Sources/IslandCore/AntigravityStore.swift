@@ -154,6 +154,108 @@ public enum AntigravityStore {
         let name = url.lastPathComponent
         return name.isEmpty || name == "/" ? nil : name
     }
+
+    // MARK: - `agy acp` turns
+
+    /// The summary row cannot be trusted while T3 Code runs several `agy acp` servers on one
+    /// Gemini folder: each new server, on start-up, rewrites every row from its own view, so a
+    /// turn running in another server reads as idle (seen 2026-11-23). Each server's log records
+    /// its own turns — `Sending user message to conversation <id>` as one starts and
+    /// `Stream goroutine exited for <id>, sending completion signal` as it ends — so a
+    /// conversation with a turn open in a live server's log is shown running whatever its row says.
+    public static let acpTurns = ACPTurnLog()
+
+    /// Logs of `agy acp` servers that are still running: `<root>/antigravity-acp/log/acp-server-<time>-<pid>.log`
+    /// whose pid is alive and is still `agy`, since pids are reused. Newest launch first.
+    public static func liveACPLogs(under roots: [URL]) -> [URL] {
+        roots.flatMap { root -> [URL] in
+            let folder = root.appendingPathComponent("antigravity-acp/log")
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            return names.sorted(by: >).filter { name in
+                // Signal 0 only asks whether the process exists.
+                guard let pid = AntigravityHub.acpLogPID(name), kill(pid, 0) == 0 else { return false }
+                return isAntigravity(pid)
+            }.map { folder.appendingPathComponent($0) }
+        }
+    }
+
+    static func isAntigravity(_ pid: Int32) -> Bool {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+        let name = URL(fileURLWithPath: String(cString: buffer)).lastPathComponent.lowercased()
+        return name == "agy" || name.contains("antigravity")
+    }
+
+    /// Applies one stretch of an `agy acp` log to the set of conversations with a turn open.
+    /// Only the conversation id is taken from a line; titles and other text are never kept.
+    public static func applyTurns(_ text: Substring, to open: inout Set<String>) {
+        func id(after marker: String, in line: Substring) -> String? {
+            guard let range = line.range(of: marker) else { return nil }
+            let id = line[range.upperBound...].prefix { $0.isHexDigit || $0 == "-" }
+            return id.isEmpty || id.count > 64 ? nil : String(id)
+        }
+        for line in text.split(separator: "\n") {
+            if let started = id(after: "] Sending user message to conversation ", in: line) {
+                open.insert(started)
+            } else if let ended = id(after: "] Stream goroutine exited for ", in: line) {
+                open.remove(ended)
+            }
+        }
+    }
+
+    /// Rows whose conversation has a turn open in a live server: shown running, last active
+    /// when that server last wrote its log. Other rows are left as Antigravity wrote them.
+    public static func marking(_ rows: [Conversation], open: [String: Date]) -> [Conversation] {
+        rows.map { row in
+            guard let active = open[row.id] else { return row }
+            let running = ["CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING"].contains(row.status)
+            return Conversation(id: row.id, status: running ? row.status : "CASCADE_RUN_STATUS_RUNNING",
+                                modifiedAt: max(row.modifiedAt, active), project: row.project)
+        }
+    }
+}
+
+/// Follows `agy acp` logs from where the last poll stopped, so a long log is read once.
+public final class ACPTurnLog: @unchecked Sendable {
+    private struct File { var offset: UInt64 = 0; var pending = Data(); var open: Set<String> = [] }
+    private var files: [String: File] = [:]
+    private let lock = NSLock()
+
+    public init() {}
+
+    /// Conversations with a turn open in any of `logs`, each with that log's last write. Logs
+    /// no longer passed (their server exited) are forgotten.
+    public func openTurns(in logs: [URL]) -> [String: Date] {
+        lock.lock(); defer { lock.unlock() }
+        var kept: [String: File] = [:]
+        var result: [String: Date] = [:]
+        for url in logs {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value else { continue }
+            var file = files[url.path] ?? File()
+            if size < file.offset { file = File() } // replaced or truncated
+            if size > file.offset, let handle = FileHandle(forReadingAtPath: url.path) {
+                try? handle.seek(toOffset: file.offset)
+                let chunk = (try? handle.read(upToCount: Int(min(size - file.offset, 16 << 20)))) ?? Data()
+                try? handle.close()
+                file.offset += UInt64(chunk.count)
+                let data = file.pending + chunk
+                if let newline = data.lastIndex(of: 0x0a) {
+                    AntigravityStore.applyTurns(Substring(String(decoding: data[data.startIndex..<newline], as: UTF8.self)), to: &file.open)
+                    file.pending = Data(data[data.index(after: newline)...])
+                } else {
+                    file.pending = data
+                }
+                // A line this long is not a turn boundary.
+                if file.pending.count > 64 * 1024 { file.pending = Data() }
+            }
+            kept[url.path] = file
+            let modified = attributes[.modificationDate] as? Date ?? .distantPast
+            for id in file.open { result[id] = max(result[id] ?? .distantPast, modified) }
+        }
+        files = kept
+        return result
+    }
 }
 
 extension SessionState {
