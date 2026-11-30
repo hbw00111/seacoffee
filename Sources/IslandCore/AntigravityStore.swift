@@ -14,8 +14,12 @@ public enum AntigravityStore {
         public let status: String
         public let modifiedAt: Date
         public let project: String?
-        public init(id: String, status: String, modifiedAt: Date, project: String?) {
-            self.id = id; self.status = status; self.modifiedAt = modifiedAt; self.project = project
+        /// Antigravity's `not_fully_idle`: a background task (a command still running after the
+        /// agent's turn ended) or a subagent is still working. The agent is woken when it ends,
+        /// and the app shows "1 task running" meanwhile.
+        public let background: Bool
+        public init(id: String, status: String, modifiedAt: Date, project: String?, background: Bool = false) {
+            self.id = id; self.status = status; self.modifiedAt = modifiedAt; self.project = project; self.background = background
         }
     }
 
@@ -59,15 +63,19 @@ public enum AntigravityStore {
         guard let db = open(url) else { return nil }
         defer { sqlite3_close(db) }
         // Times are text (`2026-11-16 12:09:36.878149+00:00`); subagent conversations are nested.
-        let sql = """
-            SELECT conversation_id, status, (julianday(last_modified_time) - 2440587.5) * 86400.0, workspace_uris
+        func sql(background: String) -> String {
+            """
+            SELECT conversation_id, status, (julianday(last_modified_time) - 2440587.5) * 86400.0, workspace_uris, \(background)
             FROM conversation_summaries
             WHERE nesting_depth = 0 AND parent_conversation_id = ''
               AND julianday(last_modified_time) >= julianday(?1, 'unixepoch')
             ORDER BY last_modified_time DESC LIMIT ?2
             """
+        }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        // A table from before `not_fully_idle` existed has no background tasks to report.
+        guard sqlite3_prepare_v2(db, sql(background: "not_fully_idle"), -1, &statement, nil) == SQLITE_OK
+                || sqlite3_prepare_v2(db, sql(background: "0"), -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
         sqlite3_bind_int(statement, 2, Int32(limit))
@@ -82,7 +90,7 @@ public enum AntigravityStore {
             let workspaces = sqlite3_column_text(statement, 3).map { String(cString: $0) } ?? ""
             rows.append(Conversation(id: id, status: status,
                                      modifiedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-                                     project: project(workspaces)))
+                                     project: project(workspaces), background: sqlite3_column_int(statement, 4) != 0))
         }
         return rows
     }
@@ -210,7 +218,7 @@ public enum AntigravityStore {
             guard let active = open[row.id] else { return row }
             let running = ["CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING"].contains(row.status)
             return Conversation(id: row.id, status: running ? row.status : "CASCADE_RUN_STATUS_RUNNING",
-                                modifiedAt: max(row.modifiedAt, active), project: row.project)
+                                modifiedAt: max(row.modifiedAt, active), project: row.project, background: row.background)
         }
     }
 }
@@ -264,19 +272,35 @@ extension SessionState {
     public mutating func consumeAntigravity(_ conversation: AntigravityStore.Conversation, model: () -> String? = { nil }) {
         if let project = conversation.project { self.project = project }
         let firstSight = updatedAt == .distantPast
+        // A phase of a running turn, kept as the transition's prefix: `canceling` (ends
+        // interrupted), `background` (turn over, background work left) and `settling`.
+        let phase = transitionID.prefix { $0 != ":" }
         let next: RunState
+        var mark: String?
         switch conversation.status {
-        case "CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING": next = .running
+        case "CASCADE_RUN_STATUS_CANCELING": next = .running; mark = "canceling"
+        case "CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY":
+            next = .running
+            if phase == "background" || phase == "settling" { mark = RunState.running.rawValue } // woken up
+        // The agent's turn ended but a background command or subagent still works, and the agent
+        // is woken when it ends (Antigravity shows "1 task running"): not done yet.
+        case "CASCADE_RUN_STATUS_IDLE" where conversation.background:
+            next = .running
+            if phase != "canceling" { mark = "background" }
         // A conversation returns to idle after each turn; one first seen idle has no known outcome.
         case "CASCADE_RUN_STATUS_IDLE":
-            next = state != .running ? state : transitionID.hasPrefix("canceling:") ? .interrupted : .completed
+            if state != .running { next = state }
+            else if phase == "canceling" { next = .interrupted }
+            // Background work just ended and the agent is about to be woken (a moment later):
+            // one more poll before calling the task done, so it is not announced twice.
+            else if phase == "background" { next = .running; mark = "settling" }
+            else { next = .completed }
         default: next = .unknown
         }
-        let canceling = conversation.status == "CASCADE_RUN_STATUS_CANCELING"
         let changed = next != state
-        if changed || (canceling && !transitionID.hasPrefix("canceling:")) {
+        if changed || mark.map({ $0 != phase }) == true {
             state = next
-            transitionID = "\(canceling ? "canceling" : next.rawValue):\(conversation.modifiedAt.timeIntervalSince1970)"
+            transitionID = "\(mark ?? next.rawValue):\(conversation.modifiedAt.timeIntervalSince1970)"
         }
         // A turn can switch models; the one that ran it is read again as it ends.
         if firstSight || changed, let name = model() { self.model = name }

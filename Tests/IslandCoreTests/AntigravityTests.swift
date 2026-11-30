@@ -60,7 +60,8 @@ final class AntigravityTests {
     }
 
     /// Antigravity's own table, trimmed to the columns Sea Coffee selects plus the title it must not need.
-    private func makeDatabase(_ url: URL, _ rows: [String]) throws {
+    /// `backgroundColumn: false` is a table from before Antigravity added `not_fully_idle`.
+    private func makeDatabase(_ url: URL, _ rows: [String], backgroundColumn: Bool = true) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var db: OpaquePointer?
         precondition(sqlite3_open(url.path, &db) == SQLITE_OK)
@@ -68,13 +69,14 @@ final class AntigravityTests {
         let schema = """
             CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '',
                 last_modified_time datetime NOT NULL, workspace_uris text NOT NULL, status text NOT NULL DEFAULT '',
-                parent_conversation_id text NOT NULL DEFAULT '', nesting_depth integer NOT NULL DEFAULT 0);
+                parent_conversation_id text NOT NULL DEFAULT '', nesting_depth integer NOT NULL DEFAULT 0\(backgroundColumn ? ", not_fully_idle numeric NOT NULL DEFAULT false" : ""));
             """
         precondition(sqlite3_exec(db, schema + rows.joined(separator: ";"), nil, nil, nil) == SQLITE_OK)
     }
     private func row(_ id: String, _ status: String, _ time: Date, workspace: String = #"["file:///Users/example/api"]"#,
-                     parent: String = "", depth: Int = 0) -> String {
-        "INSERT OR REPLACE INTO conversation_summaries VALUES ('\(id)', 'secret title', '\(stamp(time))', '\(workspace)', '\(status)', '\(parent)', \(depth))"
+                     parent: String = "", depth: Int = 0, background: Bool = false) -> String {
+        let columns = "conversation_id, title, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth" + (background ? ", not_fully_idle" : "")
+        return "INSERT OR REPLACE INTO conversation_summaries (\(columns)) VALUES ('\(id)', 'secret title', '\(stamp(time))', '\(workspace)', '\(status)', '\(parent)', \(depth)\(background ? ", true" : ""))"
     }
     /// Go's text form: `2026-11-16 12:09:36.878149+00:00`.
     private func stamp(_ date: Date) -> String {
@@ -91,6 +93,7 @@ final class AntigravityTests {
         let now = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 * 1000).rounded() / 1000)
         try makeDatabase(root.appendingPathComponent("antigravity-cli/conversation_summaries.db"), [
             row("run", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-5)),
+            row("waiting", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-7), background: true),
             row("both", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-10), workspace: #"["file:///Users/example/%E8%AE%BA%E6%96%87"]"#),
             row("child", "CASCADE_RUN_STATUS_RUNNING", now, parent: "run", depth: 1),
             row("old", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-400_000)),
@@ -100,11 +103,12 @@ final class AntigravityTests {
         try makeDatabase(root.appendingPathComponent("antigravity/conversation_summaries.db"), [
             row("both", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-60)),
             row("app", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-20), workspace: ""),
-        ])
+        ], backgroundColumn: false)
         let found = AntigravityStore.conversations(under: root, since: now.addingTimeInterval(-172800)) ?? []
-        expectEqual(found.map(\.id), ["run", "both", "app"], "top-level conversations of two days, newest first")
-        expectEqual(found.map(\.status), ["CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_IDLE"])
-        expectEqual(found.map(\.project), ["api", "论文", nil])
+        expectEqual(found.map(\.id), ["run", "waiting", "both", "app"], "top-level conversations of two days, newest first")
+        expectEqual(found.map(\.status), ["CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_IDLE"])
+        expectEqual(found.map(\.background), [false, true, false, false], "not_fully_idle read; a table without it reports none")
+        expectEqual(found.map(\.project), ["api", "api", "论文", nil])
         // Julian-day arithmetic is good to well under a millisecond.
         expectEqual(abs((found.first?.modifiedAt ?? .distantPast).timeIntervalSince(now.addingTimeInterval(-5))) < 0.001, true, "text time decodes to the same instant")
 
@@ -231,6 +235,41 @@ final class AntigravityTests {
         expectEqual(s.state, .interrupted, "a turn seen canceling ends interrupted")
         s.consumeAntigravity(conversation("SOMETHING_NEW", 160))
         expectEqual(s.state, .unknown)
+
+        // Background work (`not_fully_idle`): the turn ends while a command still runs, and the
+        // agent is woken when it finishes (seen 2026-11-30 with a `brew install`).
+        func waiting(_ seconds: TimeInterval) -> AntigravityStore.Conversation {
+            AntigravityStore.Conversation(id: "c", status: "CASCADE_RUN_STATUS_IDLE", modifiedAt: Date(timeIntervalSince1970: seconds),
+                                          project: "api", background: true)
+        }
+        s.consumeAntigravity(conversation("RUNNING", 200))
+        s.consumeAntigravity(waiting(210))
+        expectEqual(s.state, .running, "idle with a background task still running is not done")
+        s.consumeAntigravity(waiting(220))
+        expectEqual(s.state, .running)
+        s.consumeAntigravity(conversation("IDLE", 230))
+        expectEqual(s.state, .running, "the agent is about to be woken: wait one more poll")
+        s.consumeAntigravity(conversation("RUNNING", 231))
+        s.consumeAntigravity(conversation("IDLE", 240))
+        expectEqual(s.state, .completed, "woken, then done")
+        let done = s.transitionID
+        s.consumeAntigravity(conversation("RUNNING", 250))
+        s.consumeAntigravity(waiting(260))
+        s.consumeAntigravity(conversation("IDLE", 270))
+        expectEqual(s.state, .running)
+        s.consumeAntigravity(conversation("IDLE", 270))
+        expectEqual(s.state, .completed, "not woken: done on the next poll")
+        expectEqual(s.transitionID != done, true, "a new completion")
+        s.consumeAntigravity(conversation("RUNNING", 280))
+        s.consumeAntigravity(conversation("CANCELING", 281))
+        s.consumeAntigravity(waiting(282))
+        expectEqual(s.state, .running)
+        s.consumeAntigravity(conversation("IDLE", 290))
+        expectEqual(s.state, .interrupted, "a canceled turn stays interrupted after its background work")
+
+        var fresh = SessionState(id: "antigravity:d", agent: .antigravity)
+        fresh.consumeAntigravity(waiting(300))
+        expectEqual(fresh.state, .running, "first seen with a background task: running")
     }
 
     /// Protobuf wire format: a length-delimited field.
@@ -325,6 +364,26 @@ final class AntigravityTests {
         expectNil(received?.finished.first?.model)
         monitor.poll()
         expectEqual(received?.finished.count, 0, "a finished turn is announced once")
+
+        // A background command outlives the turn: nothing is announced until it is done.
+        func write(_ sql: String) {
+            precondition(sqlite3_open(db.path, &handle) == SQLITE_OK)
+            sqlite3_exec(handle, sql, nil, nil, nil)
+            sqlite3_close(handle)
+        }
+        write(row("a", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(4)))
+        monitor.poll()
+        write(row("a", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(6), background: true))
+        monitor.poll()
+        expectEqual(received?.sessions.first?.state, .running, "Antigravity still shows a task running")
+        expectEqual(received?.finished.count, 0)
+        write(row("a", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(8)))
+        monitor.poll()
+        expectEqual(received?.finished.count, 0, "held one poll for the agent to be woken")
+        monitor.poll()
+        expectEqual(received?.finished.map(\.state), [.completed])
+        monitor.poll()
+        expectEqual(received?.finished.count, 0)
     }
 
     private func expectAntigravityError<T>(_ expected: AntigravityError, _ expression: @autoclosure () throws -> T,
