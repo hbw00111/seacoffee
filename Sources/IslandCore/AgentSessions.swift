@@ -83,15 +83,27 @@ extension SessionState {
             }) {
                 // A prompt-style command still starts a turn: its first assistant line marks it running.
                 break
-            } else if !texts.isEmpty || blocks?.isEmpty == false {
+            } else if !texts.isEmpty || blocks?.isEmpty == false, !rateLimited {
                 transition(.running, "prompt:\(time.timeIntervalSince1970)", at: time)
             }
+        case "api-request":
+            // Recorded as each model request goes out; after a rate limit, the first one starts the turn.
+            if rateLimited { rateLimited = false; transition(.running, "request:\(time.timeIntervalSince1970)", at: time) }
         case "assistant":
             // Error placeholders are written as "<synthetic>", not a real model.
             if let name = message?["model"] as? String, !name.isEmpty, !name.hasPrefix("<") { model = name }
             let id = message?["id"] as? String ?? "\(time.timeIntervalSince1970)"
             let tools = (message?["content"] as? [[String: Any]])?.compactMap { $0["type"] as? String == "tool_use" ? $0["name"] as? String : nil } ?? []
-            switch message?["stop_reason"] as? String {
+            let stop = message?["stop_reason"] as? String
+            // A request that failed for good (usage limit, login, connection) is written as a
+            // `<synthetic>` reply; one cut off mid-response (`tool_use`) is retried and the turn goes on.
+            if object["isApiErrorMessage"] as? Bool == true, stop != "tool_use" {
+                if object["error"] as? String == "rate_limit" { rateLimited = true }
+                transition(.failed, "api_error:\(id)", at: time)
+                break
+            }
+            rateLimited = false
+            switch stop {
             case "end_turn", "stop_sequence": transition(.completed, "end_turn:\(id)", at: time)
             // A subagent ends by handing its report back rather than with end_turn.
             case _ where sidechain && tools.contains("SubagentHandback"): transition(.completed, "handback:\(id)", at: time)

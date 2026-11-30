@@ -50,6 +50,57 @@ final class AgentSessionTests {
         expectEqual(s.state, .running)
     }
 
+    /// Claude Code over its usage limit: the failed request is a `<synthetic>` reply, and the
+    /// finished background tasks it queues afterwards are recorded but never sent.
+    func claudeRateLimit() {
+        var s = SessionState(id: "c", agent: .claude)
+        let request: (String) -> Data = { self.json(["type": "api-request", "timestamp": $0, "querySource": "sdk"]) }
+        let limit: [String: Any] = ["isApiErrorMessage": true, "error": "rate_limit", "apiError": "usage_limit_reached"]
+        s.consumeClaude(claude("user", at: "2026-11-30T08:16:28.258Z", ["content": "<task-notification> <task-id>a1</task-id>"]))
+        s.consumeClaude(request("2026-11-30T08:16:28.281Z"))
+        expectEqual(s.state, .running)
+        s.consumeClaude(claude("assistant", at: "2026-11-30T08:16:28.923Z", ["id": "e1", "model": "<synthetic>", "stop_reason": "stop_sequence",
+                                                                              "content": [["type": "text", "text": "You've hit your 5-hour limit"]]], extra: limit))
+        expectEqual(s.state, .failed, "a request that hit the limit fails the turn")
+        let failed = s.transitionID
+        s.consumeClaude(claude("user", at: "2026-11-30T08:16:30.559Z", ["content": "<task-notification> <task-id>a2</task-id>"]))
+        s.consumeClaude(claude("user", at: "2026-11-30T08:19:28.568Z", ["content": [["type": "text", "text": "keep going"]]]))
+        expectEqual(s.state, .failed, "prompts queued over the limit are never sent")
+        expectEqual(s.transitionID, failed)
+        // Once the limit resets, the request that goes out starts the turn.
+        s.consumeClaude(claude("user", at: "2026-11-30T10:31:00.000Z", ["content": "again"]))
+        expectEqual(s.state, .failed)
+        s.consumeClaude(request("2026-11-30T10:31:00.040Z"))
+        expectEqual(s.state, .running)
+        s.consumeClaude(claude("assistant", at: "2026-11-30T10:31:04Z", ["id": "m1", "model": "claude-opus-5-5", "stop_reason": "end_turn"]))
+        expectEqual(s.state, .completed)
+        // Back to normal: a prompt starts the turn by itself.
+        s.consumeClaude(claude("user", at: "2026-11-30T10:32:00Z", ["content": "next"]))
+        expectEqual(s.state, .running)
+
+        // Older Claude Code writes no request lines: the first reply starts the turn.
+        var old = SessionState(id: "o", agent: .claude)
+        old.consumeClaude(claude("user", at: "2026-11-30T08:00:00Z", ["content": "go"]))
+        old.consumeClaude(claude("assistant", at: "2026-11-30T08:00:01Z", ["id": "e2", "model": "<synthetic>", "stop_reason": "stop_sequence"], extra: limit))
+        old.consumeClaude(claude("user", at: "2026-11-30T10:31:00Z", ["content": "again"]))
+        expectEqual(old.state, .failed)
+        old.consumeClaude(claude("assistant", at: "2026-11-30T10:31:03Z", ["id": "m2", "model": "claude-opus-5-5", "stop_reason": "tool_use", "content": [["type": "tool_use"]]]))
+        expectEqual(old.state, .running)
+
+        // Other failed requests end the turn too, but the next prompt is sent as usual.
+        var auth = SessionState(id: "a", agent: .claude)
+        auth.consumeClaude(claude("user", at: "2026-11-30T08:00:00Z", ["content": "go"]))
+        auth.consumeClaude(claude("assistant", at: "2026-11-30T08:00:01Z", ["id": "e3", "model": "<synthetic>", "stop_reason": "stop_sequence"],
+                                  extra: ["isApiErrorMessage": true, "error": "authentication_failed"]))
+        expectEqual(auth.state, .failed)
+        auth.consumeClaude(claude("user", at: "2026-11-30T08:01:00Z", ["content": "try again"]))
+        expectEqual(auth.state, .running)
+        // A response cut off mid-stream is retried within the same turn.
+        auth.consumeClaude(claude("assistant", at: "2026-11-30T08:01:05Z", ["id": "e4", "model": "<synthetic>", "stop_reason": "tool_use"],
+                                  extra: ["isApiErrorMessage": true, "error": "server_error", "apiError": "connection_failed"]))
+        expectEqual(auth.state, .running)
+    }
+
     private func askUserQuestion(_ id: String, at time: String, extra: [String: Any] = [:]) -> Data {
         claude("assistant", at: time, ["id": "m-\(id)", "model": "claude-opus-5-5", "stop_reason": "tool_use",
                                         "content": [["type": "tool_use", "id": id, "name": "AskUserQuestion", "input": ["questions": []]]]], extra: extra)

@@ -92,6 +92,7 @@ enum Checks {
             ("file truncation and stale tasks", monitor.testTruncatedFileAndStaleRunningState),
             ("auxiliary Codex calls stay off the island", monitor.testAuxiliaryCodexCallsStayOffTheIsland),
             ("Claude Code turns, tools, subagents and interrupts", agents.claudeTurns),
+            ("Claude Code usage limit: failed turn, queued prompts not sent", agents.claudeRateLimit),
             ("Claude Code questions: waiting, answered, interrupted", agents.claudeQuestions),
             ("Codex questions: one-off notice", agents.codexQuestions),
             ("monitor reports fresh questions once", agents.monitorReportsQuestions),

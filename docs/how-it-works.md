@@ -88,7 +88,7 @@ DSH Tokens 计入总量、缓存命中率与供应商 / 模型汇总，会话数
 | 工具 | 文件 | 开始 | 完成 | 中断 / 失败 |
 |---|---|---|---|---|
 | Codex | `~/.codex/sessions/**/*.jsonl` | `task_started` / `turn_started` | `task_complete` / `turn_complete` | `turn_aborted` 等 / `task_failed` 等 |
-| Claude Code | `~/.claude/projects/*/*.jsonl` | 用户消息 | `stop_reason: end_turn` | `[Request interrupted by user` / `refusal` |
+| Claude Code | `~/.claude/projects/*/*.jsonl` | 用户消息；撞到用量上限后改为 `api-request` 行 | `stop_reason: end_turn` | `[Request interrupted by user` / `refusal`、请求失败（`isApiErrorMessage`） |
 | Antigravity | `~/.gemini/` 下 `antigravity-cli`、`antigravity`、`antigravity-acp` 三个文件夹的 `conversation_summaries.db`，以及 T3 Code 给 `agy acp` 的独立目录 `~/.t3/userdata/providers/antigravity/<hash>/` 下同样三个文件夹（每次轮询重新列出）的 `conversation_summaries` 表 | `status` 为 `CASCADE_RUN_STATUS_RUNNING` / `BUSY` / `CANCELING`，或 `IDLE` 但 `not_fully_idle = 1`（后台命令或子代理还在跑），或仍在运行的 `agy acp` 日志里有未结束的一轮 | 从运行回到 `IDLE` 且 `not_fully_idle = 0`；刚等完后台工作时再看一次轮询 | 回到 `IDLE` 前看到过 `CANCELING` 记为中断；失败无法区分 |
 | Cline | `~/.cline/data/sessions/*/session_*.json` | `starting` / `running` / `pending` / `stopping` | `completed`，或从运行回到 `idle` | `cancelled` / `failed`、`error` |
 | Pi（命令行） | `~/.pi/agent/sessions/*/*.jsonl` | 用户消息，`stopReason: toolUse` | `stopReason: stop`（或 `length`） | `aborted` / `error` |
@@ -102,6 +102,7 @@ Antigravity 的数据库只读打开：只选 `conversation_id`、`status`、`la
 T3 Code 会同时开多个 `agy acp` 进程共用一个目录，每个新进程启动时把库里所有行按自己的视角重写，别的进程正在跑的对话会被写成 `IDLE`。所以每次轮询还会读仍在运行的 `agy acp` 的日志（`<Gemini 目录>/antigravity-acp/log/acp-server-<时间>-<pid>.log`，进程在且可执行文件是 `agy`）：`] Sending user message to conversation <id>` 开始一轮，`] Stream goroutine exited for <id>` 结束一轮。日志里有未结束一轮的对话一律显示运行中，活动时间取日志的修改时间；结束仍以库里回到 `IDLE` 为准。日志从上次读到的位置增量读，每行只取对话 ID；进程退出后它的日志不再读。
 
 - Claude Code 主对话忽略子代理（`isSidechain`）和 meta 记录，也忽略本地命令写下的用户行（`<command-name>`、`<local-command-…>`、`<bash-input>` / `<bash-stdout>` 等，来自 `/context`、`/compact` 与 `!` 命令）和 `/compact` 写下的摘要（`isCompactSummary`），它们不会开始一轮回复；会调用模型的命令由随后的 assistant 行标记为运行中。子代理不单独计数；同一条消息被拆成多行时只计一次完成。后台子代理（`<会话>/subagents/*.jsonl`）仍在工作时（最后状态为运行中且 15 分钟内有活动），主对话即使已 `end_turn` 也显示运行中，完成提示推迟到子代理全部结束后再弹出一次；子代理以调用 `SubagentHandback` 交回报告视为结束（它不写 `end_turn`）。
+- Claude Code 的请求最终失败时（用量上限、登录失效、连接断开），会写一条模型为 `<synthetic>`、带 `isApiErrorMessage: true` 的 assistant 行，记为失败（`transitionID` 前缀 `api_error:`）；`stop_reason` 为 `tool_use` 的那种是回复中途断开、Claude Code 会在同一轮里重试，不算结束。撞到用量上限（`error: rate_limit`，如 `apiError: usage_limit_reached`）后，Claude Code 仍会把排队的提示（包括后台子代理完成时的 `<task-notification>`）写成用户行，但不发出请求，所以这之后的用户行不再开始一轮；Claude Code 每发出一次模型请求会写一行 `api-request`，看到它（或旧版本里第一条真正的 assistant 行）才重新算运行中，之后恢复常规判断。
 - DSH 的投影缓存是整份重写的 JSON（`record.rows` 里每行是 `{ver, seq, val}`），只在修改时间变化时读取；`sessionStats` 的 `openStep` 与 `turnBoundary` 的 `openTurnStartSeq` 决定是否运行中，轮次结束即视为完成，投影里没有成功 / 失败 / 取消的区分。`userQuestions.questions.active` 里的 `callId` 作为等待回答的标记，回答或消失后清除。空白会话（轮次与 Token 都为 0）保持未知。
 - PI-Desktop 不写 Pi 的 JSONL，而是存进自己的 SQLite 数据库。Sea Coffee 以只读方式（`mode=ro`，不用 `immutable`，以便看到最新的 WAL 数据）打开，每次只查询每个会话最新一轮的状态、起止时间、模型和项目名，不读取消息内容；数据库被占用时跳过这一轮，不等待 PI-Desktop。运行中的轮次用会话的 `updated_at` 判断是否仍有活动，长时间运行不会被误判为“未知”。
 - Codex 续聊会写回原创建日期的目录，因此按修改时间而非目录日期发现文件。

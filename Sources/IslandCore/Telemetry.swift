@@ -155,6 +155,9 @@ public struct SessionState: Equatable, Sendable, Identifiable {
     public var auxiliary = false
     /// The latest question; replaced by the next one.
     public internal(set) var question: Question?
+    /// Claude Code stopped on a rate limit. It still records queued prompts (finished background
+    /// tasks included) but sends none of them, so only a request that goes out starts a turn.
+    var rateLimited = false
     /// Stopped on a question that has not been answered yet.
     public var awaitingAnswer: Bool { question.map { $0.blocking && !$0.answered } ?? false }
     public init(id: String, agent: Agent = .codex) { self.id = id; self.agent = agent; project = agent.name }
