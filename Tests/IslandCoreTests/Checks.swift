@@ -102,6 +102,7 @@ enum Checks {
             ("Antigravity run states", antigravity.runStates),
             ("Antigravity model of the latest turn", antigravity.conversationModel),
             ("Antigravity database: completion notices", antigravity.monitorReportsCompletion),
+            ("Antigravity desktop mirror does not end a CLI turn", antigravity.desktopMirrorKeepsTurnRunning),
             ("Cline session statuses", agents.clineStatuses),
             ("Pi turns, models and Cline Pass channel", agents.piTurns),
             ("PI-Desktop database: latest turn per session", piDesktop.latestTurnPerSession),

@@ -73,6 +73,12 @@ final class AntigravityTests {
             """
         precondition(sqlite3_exec(db, schema + rows.joined(separator: ";"), nil, nil, nil) == SQLITE_OK)
     }
+    private func insert(into url: URL, _ rows: [String]) {
+        var db: OpaquePointer?
+        precondition(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        precondition(sqlite3_exec(db, rows.joined(separator: ";"), nil, nil, nil) == SQLITE_OK)
+    }
     private func row(_ id: String, _ status: String, _ time: Date, workspace: String = #"["file:///Users/example/api"]"#,
                      parent: String = "", depth: Int = 0, background: Bool = false) -> String {
         let columns = "conversation_id, title, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth" + (background ? ", not_fully_idle" : "")
@@ -112,8 +118,34 @@ final class AntigravityTests {
         // Julian-day arithmetic is good to well under a millisecond.
         expectEqual(abs((found.first?.modifiedAt ?? .distantPast).timeIntervalSince(now.addingTimeInterval(-5))) < 0.001, true, "text time decodes to the same instant")
 
+        // Kettu's `agy acp` writes the CLI's table: running rows keep the previous turn's time while
+        // the app's copy is stamped with every step but always idle.
+        insert(into: root.appendingPathComponent("antigravity-cli/conversation_summaries.db"), [
+            row("kettu", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-300), background: true),
+            row("resumed", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-400_000), workspace: #"["file:///Users/example/old"]"#),
+            row("forgotten", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-400_000)),
+            row("continued", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-90)),
+        ])
+        insert(into: root.appendingPathComponent("antigravity/conversation_summaries.db"), [
+            row("kettu", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-2)),
+            row("resumed", "CASCADE_RUN_STATUS_IDLE", now.addingTimeInterval(-1), workspace: ""),
+            row("continued", "CASCADE_RUN_STATUS_RUNNING", now.addingTimeInterval(-30)),
+        ])
+        let mirrored = AntigravityStore.conversations(under: root, since: now.addingTimeInterval(-172800)) ?? []
+        expectEqual(mirrored.map(\.id), ["resumed", "kettu", "run", "waiting", "both", "app", "continued"],
+                    "a running CLI row days old is read when the app's copy is fresh; one nobody touches is not")
+        let byID = Dictionary(uniqueKeysWithValues: mirrored.map { ($0.id, $0) })
+        expectEqual(byID["kettu"]?.status, "CASCADE_RUN_STATUS_RUNNING", "the CLI's running row beats the app's fresher idle copy")
+        expectEqual(byID["kettu"]?.background, true)
+        expectEqual(abs((byID["kettu"]?.modifiedAt ?? .distantPast).timeIntervalSince(now.addingTimeInterval(-2))) < 0.001, true,
+                    "active as of the app's latest copy")
+        expectEqual(byID["resumed"]?.status, "CASCADE_RUN_STATUS_RUNNING")
+        expectEqual(byID["resumed"]?.project, "old", "the CLI's workspace")
+        expectEqual(byID["both"]?.status, "CASCADE_RUN_STATUS_IDLE", "the app's older running copy still loses")
+        expectEqual(byID["continued"]?.status, "CASCADE_RUN_STATUS_RUNNING", "the app running it itself, newer than the CLI's row")
+
         try Data("not a database".utf8).write(to: root.appendingPathComponent("antigravity-cli/conversation_summaries.db"))
-        expectEqual(AntigravityStore.conversations(under: root, since: now.addingTimeInterval(-172800))?.map(\.id), ["app", "both"],
+        expectEqual(AntigravityStore.conversations(under: root, since: now.addingTimeInterval(-172800))?.map(\.id), ["resumed", "kettu", "app", "continued", "both"],
                     "one unreadable database does not hide the other")
         try Data("not a database".utf8).write(to: root.appendingPathComponent("antigravity/conversation_summaries.db"))
         expectNil(AntigravityStore.conversations(under: root, since: .distantPast))
@@ -384,6 +416,38 @@ final class AntigravityTests {
         expectEqual(received?.finished.map(\.state), [.completed])
         monitor.poll()
         expectEqual(received?.finished.count, 0)
+    }
+
+    /// Kettu's turn as recorded on 2026-12-12: the CLI's row runs with the last turn's time while
+    /// the desktop app restamps its idle copy at every step. The turn ends once, when the CLI says so.
+    func desktopMirrorKeepsTurnRunning() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cli = root.appendingPathComponent("antigravity-cli/conversation_summaries.db")
+        let app = root.appendingPathComponent("antigravity/conversation_summaries.db")
+        let start = Date()
+        try makeDatabase(cli, [row("k", "CASCADE_RUN_STATUS_IDLE", start)])
+        try makeDatabase(app, [row("k", "CASCADE_RUN_STATUS_IDLE", start)])
+        var received: MonitorSnapshot?
+        let monitor = SessionMonitor(sources: [SessionSource(agent: .antigravity, path: root.path, isDatabase: true)]) { received = $0 }
+        monitor.poll()
+        insert(into: cli, [row("k", "CASCADE_RUN_STATUS_RUNNING", start, background: true)])
+        monitor.poll()
+        expectEqual(received?.sessions.first?.state, .running)
+        var finished = 0
+        for step in 1...4 {
+            insert(into: app, [row("k", "CASCADE_RUN_STATUS_IDLE", start.addingTimeInterval(Double(step) * 5))])
+            monitor.poll()
+            finished += received?.finished.count ?? 0
+            expectEqual(received?.sessions.first?.state, .running, "step \(step): the app's idle copy does not end the turn")
+        }
+        expectEqual(finished, 0, "nothing announced mid-turn")
+        insert(into: cli, [row("k", "CASCADE_RUN_STATUS_IDLE", start.addingTimeInterval(23))])
+        insert(into: app, [row("k", "CASCADE_RUN_STATUS_IDLE", start.addingTimeInterval(23))])
+        monitor.poll()
+        expectEqual(received?.finished.map(\.state), [.completed], "announced when the CLI's row goes idle")
+        monitor.poll()
+        expectEqual(received?.finished.count, 0, "and only once")
     }
 
     private func expectAntigravityError<T>(_ expected: AntigravityError, _ expression: @autoclosure () throws -> T,

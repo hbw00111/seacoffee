@@ -21,10 +21,19 @@ public enum AntigravityStore {
         public init(id: String, status: String, modifiedAt: Date, project: String?, background: Bool = false) {
             self.id = id; self.status = status; self.modifiedAt = modifiedAt; self.project = project; self.background = background
         }
+        var isRunning: Bool {
+            ["CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING"].contains(status) || background
+        }
     }
 
     /// `agy acp` (used by editors such as T3 Code) keeps its own `antigravity-acp` folder.
     static let folders = ["antigravity-cli", "antigravity", "antigravity-acp"]
+
+    /// The desktop app's folder. Besides its own conversations it mirrors those of the CLI and
+    /// `agy acp` beside it, but always as idle and stamped with each new step, while the CLI's
+    /// own row says running and keeps the previous turn's time until the turn ends (seen
+    /// 2026-12-12 with Kettu). So a mirrored conversation takes its status from the CLI's row.
+    static let desktopFolder = "antigravity"
 
     /// Gemini folders to search: `base` (normally `~/.gemini`) plus each one T3 Code gives its
     /// `agy acp` with `--gemini-dir` (`~/.t3/userdata/providers/antigravity/<hash>`). Listed on
@@ -40,35 +49,50 @@ public enum AntigravityStore {
         conversations(under: [root], since: since, limit: limit)
     }
 
-    /// Top-level conversations changed since `since`, newest first. The desktop app mirrors the
-    /// CLI's conversations into its own database, so the fresher row of each id wins. Returns nil
-    /// when a database exists but cannot be read right now; none at all is an empty list.
+    /// Top-level conversations changed since `since`, newest first. A conversation in both the
+    /// desktop app's table and a CLI or `agy acp` one is the CLI's, mirrored by the app: its
+    /// status comes from the CLI's row, its time from whichever row moved last. Otherwise the
+    /// fresher row of each id wins. Returns nil when a database exists but cannot be read right
+    /// now; none at all is an empty list.
     public static func conversations(under roots: [URL], since: Date, limit: Int = 100) -> [Conversation]? {
-        var latest: [String: Conversation] = [:]
+        var mirrored: [String: Conversation] = [:], owned: [String: Conversation] = [:]
         var failed = false
-        for root in roots {
-            for folder in folders {
+        func collect(_ folder: String, also ids: [String], into table: inout [String: Conversation]) {
+            for root in roots {
                 let url = root.appendingPathComponent(folder).appendingPathComponent("conversation_summaries.db")
                 guard FileManager.default.fileExists(atPath: url.path) else { continue }
-                guard let rows = read(url, since: since, limit: limit) else { failed = true; continue }
-                for row in rows where latest[row.id].map({ $0.modifiedAt < row.modifiedAt }) ?? true { latest[row.id] = row }
+                guard let rows = read(url, since: since, also: ids, limit: limit) else { failed = true; continue }
+                for row in rows where table[row.id].map({ $0.modifiedAt < row.modifiedAt }) ?? true { table[row.id] = row }
             }
+        }
+        collect(desktopFolder, also: [], into: &mirrored)
+        // While running, the CLI's row keeps the previous turn's time, which may be days old: the
+        // app's fresh copy names the conversation, so the CLI's row is read whatever its time.
+        let named = Array(mirrored.keys)
+        for folder in folders where folder != desktopFolder { collect(folder, also: named, into: &owned) }
+        let latest = mirrored.merging(owned) { mirror, own in
+            // The app running the conversation itself would say so in its own copy.
+            let source = mirror.isRunning && mirror.modifiedAt > own.modifiedAt ? mirror : own
+            return Conversation(id: own.id, status: source.status, modifiedAt: max(own.modifiedAt, mirror.modifiedAt),
+                                project: own.project ?? mirror.project, background: source.background)
         }
         if failed && latest.isEmpty { return nil }
         return Array(latest.values.sorted { $0.modifiedAt > $1.modifiedAt }.prefix(limit))
     }
 
-    private static func read(_ url: URL, since: Date, limit: Int) -> [Conversation]? {
+    /// Rows changed since `since`, plus the rows of `ids` however old.
+    private static func read(_ url: URL, since: Date, also ids: [String], limit: Int) -> [Conversation]? {
         // A skipped poll is retried two seconds later.
         guard let db = open(url) else { return nil }
         defer { sqlite3_close(db) }
+        let named = ids.isEmpty ? "" : " OR conversation_id IN (" + ids.indices.map { "?\($0 + 3)" }.joined(separator: ", ") + ")"
         // Times are text (`2026-11-16 12:09:36.878149+00:00`); subagent conversations are nested.
         func sql(background: String) -> String {
             """
             SELECT conversation_id, status, (julianday(last_modified_time) - 2440587.5) * 86400.0, workspace_uris, \(background)
             FROM conversation_summaries
             WHERE nesting_depth = 0 AND parent_conversation_id = ''
-              AND julianday(last_modified_time) >= julianday(?1, 'unixepoch')
+              AND (julianday(last_modified_time) >= julianday(?1, 'unixepoch')\(named))
             ORDER BY last_modified_time DESC LIMIT ?2
             """
         }
@@ -78,7 +102,10 @@ public enum AntigravityStore {
                 || sqlite3_prepare_v2(db, sql(background: "0"), -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
-        sqlite3_bind_int(statement, 2, Int32(limit))
+        sqlite3_bind_int(statement, 2, Int32(limit + ids.count))
+        // SQLITE_TRANSIENT: SQLite copies each id.
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (index, id) in ids.enumerated() { sqlite3_bind_text(statement, Int32(index + 3), id, -1, transient) }
         var rows: [Conversation] = []
         while true {
             let step = sqlite3_step(statement)
