@@ -168,7 +168,8 @@ public struct SessionState: Equatable, Sendable, Identifiable {
               let payload = object["payload"] as? [String: Any] else { return }
         if object["type"] as? String == "session_meta" {
             if let cwd = payload["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
-            if let originator = payload["originator"] as? String { auxiliary = originator.lowercased().hasSuffix("-aux") }
+            let originator = (payload["originator"] as? String)?.lowercased() ?? ""
+            auxiliary = originator.hasSuffix("-aux") || Self.isHelperThread(payload["source"])
             return
         }
         if object["type"] as? String == "turn_context" {
@@ -199,6 +200,18 @@ public struct SessionState: Equatable, Sendable, Identifiable {
         } else if state == .running && ["token_count", "agent_message", "agent_reasoning"].contains(kind) {
             updatedAt = time
         }
+    }
+
+    /// Codex runs some helpers as subagent threads with a rollout file of their own: the guardian
+    /// that reviews each command under auto-review (`{"subagent":{"other":"guardian"}}`), `/review`,
+    /// compaction and memory consolidation. They run inside the parent's turn and finish within
+    /// seconds, so each would read as a task of its own that just completed (seen 2026-12-12 in
+    /// Kettu: a guardian turn every 10 to 20 seconds while the parent turn ran on). Agents the
+    /// parent spawns (`thread_spawn`) do the user's work and stay listed.
+    static func isHelperThread(_ source: Any?) -> Bool {
+        guard let subagent = (source as? [String: Any])?["subagent"] else { return false }
+        if let kind = subagent as? [String: Any] { return kind["thread_spawn"] == nil }
+        return true // "review", "compact", "memory_consolidation"
     }
 }
 

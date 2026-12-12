@@ -109,6 +109,8 @@ Kettu 用不带 `--gemini-dir` 的 `agy acp`，数据写在默认的 `~/.gemini/
 - PI-Desktop 不写 Pi 的 JSONL，而是存进自己的 SQLite 数据库。Sea Coffee 以只读方式（`mode=ro`，不用 `immutable`，以便看到最新的 WAL 数据）打开，每次只查询每个会话最新一轮的状态、起止时间、模型和项目名，不读取消息内容；数据库被占用时跳过这一轮，不等待 PI-Desktop。运行中的轮次用会话的 `updated_at` 判断是否仍有活动，长时间运行不会被误判为“未知”。
 - Codex 续聊会写回原创建日期的目录，因此按修改时间而非目录日期发现文件。
 - Codex 会话的 `session_meta.originator` 以 `-aux` 结尾（如 Obsidian Claudian 插件起标题用的 `claudian-aux`）时，视为其他工具的后台调用：不计入运行中，也不提示完成。这类调用常常只写 `task_started` 就中断。
+- Codex 的内部帮手以子会话运行，各有自己的会话文件：自动审查时审批每条命令的 guardian（`session_meta.source` 为 `{"subagent":{"other":"guardian"}}`，`thread_source: guardian_review`）、`/review`（`{"subagent":"review"}`）、压缩、记忆整理。它们在主任务的一轮之内运行，每次几秒就写一对 `task_started` / `task_complete`（2026-12-12 在 Kettu 实测：主任务跑着时每 10–20 秒审一次），所以同样不计入运行中、不提示完成。主任务用 `thread_spawn` 派出的子代理在做用户的活，照旧单独显示。
+- 超过 4 MB 的 Codex 会话文件第一次读取时只读末尾 4 MB，但先单独读第一行（`session_meta`，约 20 KB，最多读 256 KB 找换行），项目名和会话类型都只写在这一行。
 - 同时记录最近一次作答的模型名，用于完成提示：Codex 取 `turn_context.payload.model`，Claude Code 取 assistant 消息的 `message.model`（忽略错误占位 `<synthetic>`），Antigravity 的对话表没有模型名，改在对话第一次出现和每次状态变化时只读打开该对话自己的 `conversations/<id>.db`，取 `idx` 最大的一行 `executor_metadata`（本轮运行配置，protobuf）里字段 10 → 1 → 28 的字符串（如 `gemini-4-hydrogen-medium`，是内部代号加推理强度；对话 id 只接受 UUID 字符，不会拼成任意路径；读不到时保留上次的模型名，从未读到则不写），Cline 取会话文件的 `model`，Pi 取 assistant 消息的 `model`，DSH 取 `modelSelection.lastUsed.model`（显示时去掉 `deepseek/`、`cline-pass/` 这类路由前缀）。
 - Pi 可以接入多个渠道。模型前缀为 `cline-pass/` 时，完成提示会注明经由 Cline Pass，例如 `Pi · Cline Pass · glm-5.3-flash`；它消耗的额度计入同一个 Cline Pass 账号，岛上的 Cline 额度会随之变化。
 - 只保留事件类型、时间、项目目录名和模型名，对话内容只在解析时经过内存，不保存、不上传。

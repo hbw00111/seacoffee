@@ -159,6 +159,12 @@ public final class SessionMonitor: @unchecked Sendable {
         // Bound initial work for long histories. Incremental reads keep incomplete lines.
         var skipFirst = false
         if size - cursor.offset > 4 * 1024 * 1024 {
+            // Codex names the project and the kind of thread (a guardian review, say) only in its
+            // first line, which a long history would otherwise skip.
+            if cursor.offset == 0, source.agent == .codex, let head = try handle.read(upToCount: 256 * 1024),
+               let newline = head.firstIndex(of: 10) {
+                source.consume(Data(head[..<newline]), into: &cursor.state)
+            }
             cursor.offset = size - 4 * 1024 * 1024; cursor.pending = Data(); skipFirst = true
         }
         try handle.seek(toOffset: cursor.offset)

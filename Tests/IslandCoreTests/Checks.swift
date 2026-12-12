@@ -91,6 +91,7 @@ enum Checks {
             ("resumed old conversation with concurrent completion", monitor.testResumedOldConversationSurvivesOtherConversationCompletion),
             ("file truncation and stale tasks", monitor.testTruncatedFileAndStaleRunningState),
             ("auxiliary Codex calls stay off the island", monitor.testAuxiliaryCodexCallsStayOffTheIsland),
+            ("Codex helper threads (guardian review) stay off the island", monitor.testCodexHelperThreadsStayOffTheIsland),
             ("Claude Code turns, tools, subagents and interrupts", agents.claudeTurns),
             ("Claude Code usage limit: failed turn, queued prompts not sent", agents.claudeRateLimit),
             ("Claude Code questions: waiting, answered, interrupted", agents.claudeQuestions),

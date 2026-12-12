@@ -109,6 +109,46 @@ final class SessionMonitorTests {
         expectEqual(received?.finished.count, 0, "Finishing an auxiliary call announces nothing")
     }
 
+    func testCodexHelperThreadsStayOffTheIsland() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func meta(_ source: String) -> Data {
+            Data(#"{"type":"session_meta","payload":{"cwd":"/Users/example/scratch","originator":"codex_cli_rs","source":\#(source)}}"#.utf8 + [10])
+        }
+        let start = Date()
+        // Kettu's Codex under auto-review: the parent turn runs while a guardian thread reviews each command.
+        let parent = root.appendingPathComponent("parent.jsonl")
+        try (meta(#""vscode""#) + line("task_started", at: start)).write(to: parent)
+        let guardian = root.appendingPathComponent("guardian.jsonl")
+        try (meta(#"{"subagent":{"other":"guardian"}}"#) + line("task_started", at: start.addingTimeInterval(1))).write(to: guardian)
+        let review = root.appendingPathComponent("review.jsonl")
+        try (meta(#"{"subagent":"review"}"#) + line("task_started", at: start.addingTimeInterval(1))).write(to: review)
+        // A guardian thread that has reviewed for hours: its first line is far behind the last 4 MB.
+        let long = root.appendingPathComponent("long.jsonl")
+        let filler = Data(String(repeating: #"{"type":"response_item","payload":{"type":"message"}}"# + "\n", count: 90_000).utf8)
+        try (meta(#"{"subagent":{"other":"guardian"}}"#) + filler + line("task_started", at: start.addingTimeInterval(1))).write(to: long)
+        let spawned = root.appendingPathComponent("spawned.jsonl")
+        try (meta(#"{"subagent":{"thread_spawn":{"parent_thread_id":"p","depth":1}}}"#)
+             + line("task_started", at: start.addingTimeInterval(1))).write(to: spawned)
+        var received: MonitorSnapshot?
+        let monitor = SessionMonitor(path: root.path) { received = $0 }
+        monitor.poll()
+        expectEqual(Set(received?.sessions.map(\.id) ?? []), ["parent.jsonl", "spawned.jsonl"], "A helper thread is not a task of its own")
+        for step in 2...3 {
+            try append(line("task_complete", at: start.addingTimeInterval(Double(step) * 10)), to: guardian)
+            try append(line("task_complete", at: start.addingTimeInterval(Double(step) * 10)), to: review)
+            monitor.poll()
+            expectEqual(received?.finished.count, 0, "A finished review is not a finished task")
+            try append(line("task_started", at: start.addingTimeInterval(Double(step) * 10 + 5)), to: guardian)
+            monitor.poll()
+        }
+        expectEqual(received?.sessions.first { $0.id == "parent.jsonl" }?.state, .running)
+        try append(line("task_complete", at: start.addingTimeInterval(40)), to: spawned)
+        monitor.poll()
+        expectEqual(received?.finished.map(\.id), ["spawned.jsonl"], "A spawned agent's work is still announced")
+    }
+
     private func line(_ kind: String, at date: Date) -> Data {
         let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return Data("{\"type\":\"event_msg\",\"timestamp\":\"\(formatter.string(from: date))\",\"payload\":{\"type\":\"\(kind)\"}}\n".utf8)
