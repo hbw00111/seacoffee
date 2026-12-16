@@ -1,6 +1,6 @@
 # 项目进度
 
-最后更新：2026-12-12 · 独立版 0.1.0 / Droppy 插件 0.1.1（预览版）
+最后更新：2026-12-16 · 独立版 0.1.0 / Droppy 插件 0.1.1（预览版）
 
 ## 这个应用是干什么的
 
@@ -33,6 +33,8 @@
 安装与使用见 [README](../README.md)，接口与实现细节见 [工作原理](how-it-works.md)。
 
 ## 当前状态
+
+修复用 Kettu 时 Antigravity 额度一直显示“待更新”（12-16）。用户反馈明明一直在用 Antigravity，额度却一直不更新。原因：Antigravity 桌面应用关闭后（`~/.gemini/antigravity/daemon/` 为空），Kettu 启动的 `agy acp` 把日志写在 `~/.gemini/antigravity-cli/log/acp-server-<时间>-<pid>.log`，而 `AntigravityStore.liveACPLogs` 此前只扫描 `antigravity-acp/log/`（T3 Code 的位置），导致额度刷新始终报 `notRunning`、保留旧缓存并超时标为“待更新”。实测同时确认 Kettu 的 `agy acp` 在一个进程内跨多轮复用同一条流，不会在每轮结束时打印 `Stream goroutine exited`，因此不能把 `antigravity-cli/log` 并入任务状态的 `acpTurns` 跟踪。现在 `liveACPLogs(under:folders:)` 默认仍只扫描 `antigravity-acp` 供任务监控使用，额度发现（`AntigravityAccount.runningHubs`）则传入 `["antigravity-acp", "antigravity-cli"]` 并按文件名降序优先尝试最新启动的服务。新增 1 项检查（74 项核心检查与账号隔离检查通过）；已重新构建、装进 `/Applications` 并重启，在桌面应用关闭、仅 Kettu 运行 `agy acp` 的情况下实测立即拉取到最新真实额度并写入额度历史。
 
 修复用 Kettu 时 Codex 任务被自动审查打断成一串“完成”（12-12）。用户反馈 Codex 也像 Antigravity 那样频繁切换状态。原因：Kettu 里的 Codex 开了自动审查，每条要审批的命令都交给一个 guardian 子会话审一次；这个子会话有自己的会话文件（`session_meta.source` 为 `{"subagent":{"other":"guardian"}}`，`thread_source: guardian_review`），每次审查写一对 `task_started` / `task_complete`，几秒就结束。Sea Coffee 原先把它当成一个独立的 Codex 任务，于是主任务还在跑，刘海每十几秒就打一次对勾。本机实测：主任务 03:47:16 开始一直没结束，guardian 在 03:51:05、03:51:23、03:51:44、03:52:13 各审一次，每次 5–8 秒。现在 `source` 是子代理、且不是 `thread_spawn`（主任务派出去干活的子代理）的 Codex 会话，即 guardian、`/review`、压缩、记忆整理这类内部帮手，与 Claudian 的 `-aux` 调用一样不计入运行中，也不提示完成。顺带修复：超过 4 MB 的 Codex 会话文件第一次读时只读末尾，会跳过记着项目名和会话类型的第一行；guardian 子会话每审一次长约 13 KB，长时间运行后会超过 4 MB，现在从末尾读之前先读第一行。同一时段还有几次 `codex exec` 短任务（在 `/private/tmp`，几秒到四十秒结束），是用户在 Kettu 里那个任务自己调用的，属于真实的 Codex 任务，照常显示和提示。新增 1 项检查（73 项核心检查通过，旧代码下这项失败）。**刘海显示未实测**。
 
@@ -119,7 +121,7 @@ Droppy 插件 0.1.1 补齐收起刘海的常驻额度圆环与百分比，空闲
 | Cline Pass 额度（API Key） | ✅ 可用 | 真实 Key 验证 |
 | Cline Pass 额度（设备码登录） | ⚠️ 有问题 | 用户反馈无法完成授权，原因未定位；推荐改用 API Key |
 | Claude 额度 | ✅ 可用 | 真实账号验证，重编译后不弹窗 |
-| Antigravity 额度 | ✅ 可用 | 真实账号验证（本机应用读到 Gemini 的 5 小时与每周额度；Claude/GPT 组按用户要求不显示）；需要 Antigravity 桌面应用在运行 |
+| Antigravity 额度 | ✅ 可用 | 真实账号验证（本机应用或 Kettu / T3 Code 的 `agy acp` 均可读到 Gemini 的 5 小时与每周额度；Claude/GPT 组按用户要求不显示） |
 | 凭据文件存储 | ✅ 可用 | 旧钥匙串数据已导入 |
 | 开机自启 | ✅ 已实现 | 使用系统登录项服务；等待在设置中实际开关一次验证 |
 | GitHub 开源 | ✅ 已公开 | CI 在每次推送时编译并运行检查 |
@@ -128,6 +130,7 @@ Droppy 插件 0.1.1 补齐收起刘海的常驻额度圆环与百分比，空闲
 
 | 日期 | 内容 |
 |---|---|
+| 12-16 | 修复用 Kettu 时 Antigravity 额度一直“待更新”：额度发现额外扫描 `antigravity-cli/log/acp-server-*.log`（与 `antigravity-acp/log` 一并按最新启动优先），任务监控的 `acpTurns` 仍只读 `antigravity-acp/log` |
 | 12-12 | 修复用 Kettu 时 Codex 任务被自动审查打断成一串“完成”：guardian 审查等内部子会话不再算作独立任务；超过 4 MB 的 Codex 会话文件也读第一行 |
 | 12-12 | 修复用 Kettu 时 Antigravity 任务在运行和完成之间来回跳：桌面版把命令行的对话镜像成空闲并更新时间，改为状态以命令行自己的行为准 |
 | 11-30 | 修复 Claude Code 撞到用量上限后刘海一直转：请求失败记为失败，上限期间排队的通知不再算开始新一轮 |

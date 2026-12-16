@@ -25,7 +25,7 @@
   | Codex 官方 | 5 小时 / 每周额度 | 通过 `codex app-server` 浏览器登录 |
   | Cline Pass | 5 小时 / 每周 / 每月 | API Key，或设备码登录 |
   | Claude | 5 小时 / 每周 / Sonnet、Opus 每周 | 复用本机 Claude Code 登录 |
-  | Antigravity | Gemini 的 5 小时 / 每周（收起时显示 5 小时） | 向本机运行中的 Antigravity 应用读取，应用没开时读 `agy acp`（如 T3 Code 启动的） |
+  | Antigravity | Gemini 的 5 小时 / 每周（收起时显示 5 小时） | 向本机运行中的 Antigravity 应用读取，应用没开时读 `agy acp`（如 Kettu、T3 Code 启动的） |
 
 - **隐私优先**：只读取事件类型、时间、项目目录名和模型名，不保存、不上传对话内容；复用其他工具的登录时只读不写。
 - **刘海上显示哪些由你选**：设置的账号概览下方有一行复选框，取消勾选的账号不再出现在刘海上（收起和展开都不显示），只在设置里能看到。
@@ -73,7 +73,7 @@ bash scripts/build-droplet.sh
 - **Codex 官方**：切换接入方式后点击“连接官方账号”。使用独立的 Codex 主目录，不影响你现有的 Codex 登录。
 - **Cline Pass**：推荐在 [app.cline.bot](https://app.cline.bot) 生成 API Key 粘贴保存；也可以用设备码在浏览器登录。
 - **Claude**：先在终端运行 `claude` 并登录，然后点击“连接 Claude Code”。
-- **Antigravity**：保持 Antigravity 应用打开（或在 T3 Code 等编辑器里用着 Antigravity，即有 `agy acp` 在运行），点击“连接 Antigravity”。两者都没有时保留上次额度，之后自动恢复。
+- **Antigravity**：保持 Antigravity 应用打开（或在 Kettu、T3 Code 等工具里用着 Antigravity，即有 `agy acp` 在运行），点击“连接 Antigravity”。两者都没有时保留上次额度，之后自动恢复。
 - **任务状态**：默认监听全部六个工具，可逐个关闭。通过 Pi 使用 Cline Pass 时，完成提示会注明渠道，额度也计入 Cline 额度。
 
 需要开机自动运行时，在设置“外观与交互”中打开“开机自启”（立即生效）。

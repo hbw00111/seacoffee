@@ -200,18 +200,27 @@ public enum AntigravityStore {
     /// conversation with a turn open in a live server's log is shown running whatever its row says.
     public static let acpTurns = ACPTurnLog()
 
-    /// Logs of `agy acp` servers that are still running: `<root>/antigravity-acp/log/acp-server-<time>-<pid>.log`
+    /// Logs of `agy acp` servers that are still running: `<root>/<folder>/log/acp-server-<time>-<pid>.log`
     /// whose pid is alive and is still `agy`, since pids are reused. Newest launch first.
-    public static func liveACPLogs(under roots: [URL]) -> [URL] {
-        roots.flatMap { root -> [URL] in
-            let folder = root.appendingPathComponent("antigravity-acp/log")
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            return names.sorted(by: >).filter { name in
-                // Signal 0 only asks whether the process exists.
-                guard let pid = AntigravityHub.acpLogPID(name), kill(pid, 0) == 0 else { return false }
-                return isAntigravity(pid)
-            }.map { folder.appendingPathComponent($0) }
-        }
+    /// Turn tracking only reads `antigravity-acp` (T3 Code); quota discovery also passes `antigravity-cli`
+    /// (where Kettu's `agy acp` writes its logs, which keep one stream open across turns).
+    public static func liveACPLogs(under roots: [URL], folders: [String] = ["antigravity-acp"],
+                                   isLive: (Int32) -> Bool = defaultLiveACPProcess) -> [URL] {
+        roots.flatMap { root in
+            folders.flatMap { sub -> [URL] in
+                let folder = root.appendingPathComponent(sub).appendingPathComponent("log")
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+                return names.filter { name in
+                    guard let pid = AntigravityHub.acpLogPID(name) else { return false }
+                    return isLive(pid)
+                }.map { folder.appendingPathComponent($0) }
+            }
+        }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    public static func defaultLiveACPProcess(_ pid: Int32) -> Bool {
+        // Signal 0 only asks whether the process exists.
+        kill(pid, 0) == 0 && isAntigravity(pid)
     }
 
     static func isAntigravity(_ pid: Int32) -> Bool {

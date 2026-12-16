@@ -240,6 +240,39 @@ final class AntigravityTests {
         expectEqual(AntigravityStore.liveACPLogs(under: [folder]).count, 0, "no antigravity-acp/log folder, no live servers")
     }
 
+    /// Kettu's `agy acp` writes logs under `antigravity-cli/log` while T3 Code writes under
+    /// `antigravity-acp/log`. Quota discovery scans both (newest launch first); turn tracking keeps
+    /// scanning only `antigravity-acp/log` because Kettu's ACP servers keep one stream across turns.
+    func liveACPLogFolders() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let acpLogDir = root.appendingPathComponent("antigravity-acp/log")
+        let cliLogDir = root.appendingPathComponent("antigravity-cli/log")
+        try FileManager.default.createDirectory(at: acpLogDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cliLogDir, withIntermediateDirectories: true)
+        let files = [
+            acpLogDir.appendingPathComponent("acp-server-20261216_150000-1001.log"),
+            cliLogDir.appendingPathComponent("acp-server-20261216_161420-2002.log"),
+            cliLogDir.appendingPathComponent("acp-server-20261216_162805-2003.log"),
+            cliLogDir.appendingPathComponent("acp-server-20261216_163000-9999.log"),
+            cliLogDir.appendingPathComponent("cli-20261216_162900.log"),
+        ]
+        for url in files { try Data().write(to: url) }
+        let alive: Set<Int32> = [1001, 2002, 2003]
+
+        let defaultLogs = AntigravityStore.liveACPLogs(under: [root], isLive: { alive.contains($0) })
+        expectEqual(defaultLogs.map(\.lastPathComponent), ["acp-server-20261216_150000-1001.log"],
+                    "default turn-tracking scan keeps antigravity-acp only")
+
+        let quotaLogs = AntigravityStore.liveACPLogs(under: [root], folders: ["antigravity-acp", "antigravity-cli"],
+                                                     isLive: { alive.contains($0) })
+        expectEqual(quotaLogs.map(\.lastPathComponent), [
+            "acp-server-20261216_162805-2003.log",
+            "acp-server-20261216_161420-2002.log",
+            "acp-server-20261216_150000-1001.log",
+        ], "quota discovery finds live acp-server logs across both folders, newest first, ignoring dead pids and cli logs")
+    }
+
     func runStates() {
         func conversation(_ status: String, _ seconds: TimeInterval) -> AntigravityStore.Conversation {
             AntigravityStore.Conversation(id: "c", status: "CASCADE_RUN_STATUS_" + status, modifiedAt: Date(timeIntervalSince1970: seconds), project: "api")

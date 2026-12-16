@@ -88,7 +88,8 @@ final class AntigravityAccount: ObservableObject {
         let roots = AntigravityStore.roots(base: home.appendingPathComponent(".gemini"),
                                            linked: home.appendingPathComponent(".t3/userdata/providers/antigravity"))
         // Newest launch first; only a live process that is still `agy`, since pids are reused.
-        let acp = AntigravityStore.liveACPLogs(under: roots).compactMap { log -> AntigravityHub? in
+        // T3 Code writes logs to `antigravity-acp/log`; Kettu's `agy acp` writes to `antigravity-cli/log`.
+        let acp = AntigravityStore.liveACPLogs(under: roots, folders: ["antigravity-acp", "antigravity-cli"]).compactMap { log -> AntigravityHub? in
             guard let pid = AntigravityHub.acpLogPID(log.lastPathComponent),
                   let handle = FileHandle(forReadingAtPath: log.path) else { return nil }
             let head = (try? handle.read(upToCount: 64 * 1024)) ?? Data()

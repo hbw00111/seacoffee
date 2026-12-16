@@ -27,7 +27,7 @@ Native SwiftUI + AppKit. No Electron, no third-party runtime dependencies.
   | Codex official | 5-hour / weekly limits | Browser sign-in through `codex app-server` |
   | Cline Pass | 5-hour / weekly / monthly | API key, or device-code sign-in |
   | Claude | 5-hour / weekly / Sonnet and Opus weekly | Reuses your Claude Code login |
-  | Antigravity | Gemini 5-hour / weekly (5-hour when collapsed) | Read from the Antigravity app running on this Mac, or from `agy acp` (as started by T3 Code) when the app is closed |
+  | Antigravity | Gemini 5-hour / weekly (5-hour when collapsed) | Read from the Antigravity app running on this Mac, or from `agy acp` (as started by Kettu or T3 Code) when the app is closed |
 
 - **Privacy first**: only event types, timestamps, project folder names, and model names are read. Conversation content is never stored or uploaded. Logins borrowed from other tools are read-only.
 - **You choose what the notch shows**: Settings has a row of checkboxes under the account overview. Unticked accounts leave the island, collapsed and expanded, and stay visible in Settings only.
@@ -71,7 +71,7 @@ Open **Settings** and connect the sources you use:
 - **Codex official**: switch the connection mode and click "连接官方账号" (Connect official account). A separate Codex home directory is used, so your existing Codex login is untouched.
 - **Cline Pass**: create an API key at [app.cline.bot](https://app.cline.bot) and paste it in, or sign in with a device code in your browser.
 - **Claude**: sign in with `claude` in a terminal first, then click "连接 Claude Code" (Connect Claude Code).
-- **Antigravity**: keep the Antigravity app open (or use Antigravity inside an editor such as T3 Code, which runs `agy acp`), then click "连接 Antigravity" (Connect Antigravity). With neither running the last quota stays on screen and recovers later.
+- **Antigravity**: keep the Antigravity app open (or use Antigravity inside a tool such as Kettu or T3 Code, which runs `agy acp`), then click "连接 Antigravity" (Connect Antigravity). With neither running the last quota stays on screen and recovers later.
 - **Task status**: all six agents are followed by default; each can be turned off. When Pi uses Cline Pass, the completion label names the channel and the usage counts toward the Cline quota.
 
 To start Sea Coffee when you log in, turn on "开机自启" (Launch at login) under "外观与交互" (Appearance and interaction) in Settings; it takes effect immediately.
